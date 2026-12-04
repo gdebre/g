@@ -13,7 +13,7 @@
   var LOAD_MS = Date.now();
   var GO_MAX_AGE = 600;      // s: a "go" is honoured up to 10 min after it was sent (phone asleep, then woken)
   var PING_MAX_AGE = 60;     // s
-  var MAX_SIGN_SKEW = 180;   // s: signed timestamp vs relay receive time (blocks replay of captured commands)
+  var MAX_SIGN_SKEW = 60;    // s: signed timestamp vs relay receive time (blocks replay of captured commands)
   var LONG_PRESS_MS = 1500;
   var PING_EVERY_MS = 90000; // admin presence ping (ntfy.sh anonymous quota: 250 msgs/day per IP)
   var ONLINE_WINDOW = 200;   // s: device shown as connected if heard from within this window
@@ -277,11 +277,33 @@
     report('hello');
   }
 
+  // nonce -> relay message id of its first appearance. A signed "go" re-published by someone else gets a
+  // new relay id with the same nonce: that is a replay, even inside the 60 s signing window.
+  var goNonces = {}, noncesReady = Promise.resolve();
+  function noteNonce(d, m) {
+    if (!m || m.t !== 'go' || typeof m.n !== 'string') return true;
+    if (goNonces[m.n] && goNonces[m.n] !== d.id) return false;
+    goNonces[m.n] = d.id;
+    return true;
+  }
+  function loadRecentNonces() {
+    noncesReady = fetch(C.server + '/' + C.topic + '/json?poll=1&since=3m', { cache: 'no-store', credentials: 'omit' })
+      .then(function (r) { return r.ok ? r.text() : ''; })
+      .then(function (txt) {
+        txt.split('\n').forEach(function (line) {
+          try { var d = JSON.parse(line); if (d.event === 'message') noteNonce(d, JSON.parse(d.message)); } catch (e) {}
+        });
+      }).catch(function () {});
+    return noncesReady;
+  }
+
   function onSpectatorMsg(d, sub) {
     var m; try { m = JSON.parse(d.message); } catch (e) { return; }
     if (!m || (m.t !== 'go' && m.t !== 'ping')) return;
-    verify(m).then(function (ok) {
+    Promise.all([verify(m), noncesReady]).then(function (r) {
+      var ok = r[0];
       if (!ok || redirecting) return;
+      if (!noteNonce(d, m)) return;                                     // replay of an earlier command
       var srvNow = sub.serverNow();
       if (Math.abs(m.ts - d.time) > MAX_SIGN_SKEW) return;            // replayed old signed message
       if (m.t === 'ping') {
@@ -308,6 +330,7 @@
     document.documentElement.className = '';
     localize();
     if (spectatorSub) return;
+    loadRecentNonces();
     spectatorSub = new Sub(C.topic, onSpectatorMsg);
     spectatorSub.onOpen = hello;
     spectatorSub.start();
