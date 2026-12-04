@@ -40,19 +40,6 @@ body{font-family:arial,sans-serif;background:#fff;color:#202124;-webkit-text-siz
   .foot{background:#171717;color:#9aa0a6}.country{border-color:#3c4043}.links a{color:#9aa0a6}
 }
 
-/* ---------- PIN prompt ---------- */
-.pin{position:fixed;inset:0;background:rgba(0,0,0,.45);display:flex;align-items:center;justify-content:center;z-index:20}
-.pin[hidden]{display:none}
-.pin-box{background:#fff;color:#202124;border-radius:14px;padding:18px;width:min(280px,86vw);box-shadow:0 8px 30px rgba(0,0,0,.25)}
-.pin-title{font-size:15px;font-weight:600;margin-bottom:10px;text-align:center}
-.pin-box input{width:100%;font-size:22px;letter-spacing:6px;text-align:center;padding:8px;border:1px solid #ccc;border-radius:8px;outline:0}
-.pin-msg{min-height:20px;font-size:13px;color:#c5221f;text-align:center;margin:8px 0 4px}
-.pin-btns{display:flex;gap:10px}
-.pin-btns button{flex:1;font-size:16px;padding:10px;border-radius:8px;border:0;background:#eee;color:#202124}
-.pin-btns button[type=submit]{background:#1a73e8;color:#fff}
-.shake{animation:shake .35s}
-@keyframes shake{20%,60%{transform:translateX(-8px)}40%,80%{transform:translateX(8px)}}
-
 /* ---------- admin ---------- */
 #admin{display:none}
 html.is-admin body{background:#111;color:#eee}
@@ -63,19 +50,32 @@ html.is-admin #admin{display:block}
 .a-title{font-size:20px;font-weight:700}
 .pill{font-size:12px;padding:4px 10px;border-radius:12px;background:#333;color:#ddd}
 .pill.ok{background:#0f5132;color:#b7f5cf}.pill.warn{background:#5c4400;color:#ffe08a}.pill.bad{background:#6b1414;color:#ffc4c4}
-.a-card{background:#1c1c1e;border-radius:14px;padding:14px;margin-bottom:12px}
 .a-row{display:flex;justify-content:space-between;align-items:center;font-size:16px}
-.a-list{list-style:none;margin:10px 0 0;padding:0;font-size:13px;color:#aaa}
-.a-list li{padding:6px 0;border-top:1px solid #2c2c2e;display:flex;justify-content:space-between;gap:8px}
-.a-list .dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:#34c759}
-.a-list .dot.sleep{background:#ff9f0a}
-.a-send{display:flex;gap:8px;padding:10px}
+.a-sub{margin:4px 2px 10px}
+.a-hint{font-size:12px;color:#888;font-weight:400}
+.a-list{list-style:none;margin:0;padding:0}
+.dev{background:#1c1c1e;border-radius:14px;padding:12px;margin-bottom:10px;border:1px solid transparent}
+.dev.new{border-color:#0a84ff}
+.dev.gone{opacity:.55}
+.d-top{display:flex;align-items:center;gap:8px;font-size:13px;color:#aaa;margin-bottom:8px}
+.d-n{font-size:16px;font-weight:700;color:#fff;white-space:nowrap}
+.d-info{flex:1;min-width:0}
+.d-ago{white-space:nowrap}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:6px;background:#34c759}
+.dot.sleep{background:#ff9f0a}.dot.off{background:#666}
+.d-st{font-size:14px;margin-top:6px;min-height:0}
+.d-st:empty{display:none}
+.ok{color:#30d158}.warn{color:#ffd60a}.bad{color:#ff453a}
+.a-empty{color:#888;font-size:14px;padding:6px 2px 14px}
+.a-all{margin-top:18px;padding-top:14px;border-top:1px solid #2c2c2e}
+.a-label{font-size:13px;color:#888;margin:0 2px 6px}
+.a-send{display:flex;gap:8px}
 .a-send input{flex:1;min-width:0;font-size:18px;padding:12px;border-radius:10px;border:1px solid #333;background:#000;color:#fff;outline:0}
 .a-send button{font-size:17px;font-weight:600;padding:0 18px;border-radius:10px;border:0;background:#0a84ff;color:#fff}
 .a-send button:disabled{opacity:.5}
-.a-result{min-height:44px;font-size:15px;padding:4px 4px 10px;line-height:1.4}
-.a-result .ok{color:#30d158}.a-result .warn{color:#ffd60a}.a-result .bad{color:#ff453a}
+.a-all .a-send button{background:#3a3a3c}
+.a-result{min-height:24px;font-size:14px;padding:8px 2px;line-height:1.4}
 .a-hist{list-style:none;margin:0;padding:0;font-size:13px;color:#888}
 .a-hist li{padding:4px 0}
-.a-foot{display:flex;justify-content:space-between;margin-top:24px}
+.a-foot{display:flex;justify-content:flex-end;margin-top:24px}
 button.ghost{background:transparent;border:1px solid #444;color:#bbb;border-radius:10px;padding:8px 12px;font-size:14px}

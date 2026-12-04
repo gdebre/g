@@ -12,9 +12,9 @@
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <script>
   // Decide the mode before first paint, so an admin phone never flashes the search page.
-  try { if (localStorage.getItem('gm') === 'a' && localStorage.getItem('gk')) document.documentElement.className = 'is-admin'; } catch (e) {}
+  try { if (localStorage.getItem('gm') === 'a') document.documentElement.className = 'is-admin'; } catch (e) {}
 </script>
-<link rel="stylesheet" href="style.css?v=8">
+<link rel="stylesheet" href="style.css?v=9">
 </head>
 <body>
 
@@ -58,19 +58,6 @@
   <video id="ns" src="nosleep.mp4" muted playsinline loop preload="auto" aria-hidden="true"></video>
 </div>
 
-<!-- ============ PIN prompt ============ -->
-<div id="pin" class="pin" hidden>
-  <form id="pin-form" class="pin-box" autocomplete="off">
-    <div class="pin-title">Code</div>
-    <input id="pin-in" type="password" inputmode="numeric" pattern="[0-9]*" maxlength="12" autocomplete="off" aria-label="Code">
-    <div id="pin-msg" class="pin-msg"></div>
-    <div class="pin-btns">
-      <button type="button" id="pin-cancel">Annuler</button>
-      <button type="submit" id="pin-ok">OK</button>
-    </div>
-  </form>
-</div>
-
 <!-- ============ Admin view ============ -->
 <div id="admin">
   <div class="a-wrap">
@@ -79,30 +66,31 @@
       <span id="a-relay" class="pill warn">connexion…</span>
     </div>
 
-    <div class="a-card">
-      <div class="a-row">
-        <span>Téléphones spectateurs : <b id="a-count">0</b></span>
-        <button id="a-refresh" class="ghost" type="button" title="Actualiser">↻</button>
-      </div>
-      <ul id="a-list" class="a-list"></ul>
+    <div class="a-row a-sub">
+      <span>Téléphones connectés : <b id="a-count">0</b> <span class="a-hint">(par ordre d’arrivée)</span></span>
+      <button id="a-refresh" class="ghost" type="button" title="Actualiser">↻</button>
     </div>
+    <ol id="a-list" class="a-list"></ol>
+    <div id="a-empty" class="a-empty">En attente d’un téléphone… Ouvrez le site sur le téléphone du spectateur.</div>
 
-    <form id="a-form" class="a-card a-send" autocomplete="off">
-      <input id="a-q" type="text" placeholder="Célébrité (ex. Brad Pitt)" autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck="false" enterkeyhint="send" maxlength="120">
-      <button id="a-go" type="submit">Envoyer</button>
-    </form>
-    <div id="a-result" class="a-result"></div>
+    <div class="a-all">
+      <div class="a-label">Envoyer à tous les téléphones</div>
+      <form id="a-form" class="a-send" autocomplete="off">
+        <input id="a-q" type="text" placeholder="Célébrité (ex. Brad Pitt)" autocomplete="off" autocorrect="off" autocapitalize="words" spellcheck="false" enterkeyhint="send" maxlength="120">
+        <button id="a-go" type="submit">Tous</button>
+      </form>
+      <div id="a-result" class="a-result"></div>
+    </div>
 
     <ul id="a-hist" class="a-hist"></ul>
 
     <div class="a-foot">
-      <button id="a-spect" class="ghost" type="button">Mode spectateur</button>
-      <button id="a-forget" class="ghost" type="button">Oublier ce téléphone</button>
+      <button id="a-spect" class="ghost" type="button">Quitter la régie</button>
     </div>
   </div>
 </div>
 
-<script src="config.js?v=8"></script>
-<script src="app.js?v=8"></script>
+<script src="config.js?v=9"></script>
+<script src="app.js?v=9"></script>
 </body>
 </html>
