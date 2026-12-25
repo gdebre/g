@@ -3,19 +3,18 @@
  *    command addressed to it (or to everyone) redirects to the image results for the query.
  *  - Admin (long-press the logo or the bottom-right corner for 1.5 s): lists the connected
  *    spectator phones in order of arrival and sends each one its own query (or one query to all).
- * Relay: ntfy.sh (SSE subscribe + HTTP publish), no account. Freshness rules make sure a page
- * never acts on a command sent before it opened, nor on a command older than 10 minutes.
+ * Relay (mqtt5.js): two free public MQTT brokers used in parallel, no account. Each page load has its
+ * own broker session, so a page never sees a command sent before it opened; brokers drop a command
+ * after 10 minutes.
  */
 (function () {
   'use strict';
 
   var C = window.CFG;
   var LOAD_MS = Date.now();
-  var GO_MAX_AGE = 600;      // s: a "go" is honoured up to 10 min after it was sent (phone asleep, then woken)
-  var PING_MAX_AGE = 60;     // s
-  var MAX_TS_SKEW = 60;      // s: command timestamp vs relay receive time (blocks re-sent old commands)
+  var GO_MAX_AGE = 600;      // s: a sleeping phone still gets its "go" up to 10 min after it was sent
   var LONG_PRESS_MS = 1500;
-  var PING_EVERY_MS = 90000; // admin presence ping (ntfy.sh anonymous quota: 250 msgs/day per IP)
+  var PING_EVERY_MS = 30000; // admin presence ping
   var ONLINE_WINDOW = 200;   // s: phone listed as connected if heard from within this window
   var KEEP_DONE = 900;       // s: a redirected phone stays in the list (greyed) this long
   var ACK_WAIT_MS = 4000;
@@ -25,8 +24,6 @@
   var $ = function (id) { return document.getElementById(id); };
   function store(k, v) { try { if (v === null) localStorage.removeItem(k); else localStorage.setItem(k, v); } catch (e) {} }
   function load(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
-  function sget(k) { try { return sessionStorage.getItem(k); } catch (e) { return null; } }
-  function sset(k, v) { try { sessionStorage.setItem(k, v); } catch (e) {} }
   function rnd(n) {
     var a = new Uint8Array(n), s = '', abc = 'abcdefghijkmnpqrstuvwxyzABCDEFGHJKLMNPQRSTUVWXYZ23456789';
     crypto.getRandomValues(a);
@@ -44,122 +41,9 @@
   }
 
   /* ------------------------------------------------------------------ relay */
-  function publish(topic, obj, opts) {
-    opts = opts || {};
-    var url = C.server + '/' + topic + (opts.cache === false ? '?cache=no' : '');
-    // Plain text body, no custom headers => CORS "simple request" (no preflight), works with keepalive.
-    return fetch(url, { method: 'POST', body: JSON.stringify(obj), keepalive: !!opts.keepalive, credentials: 'omit', cache: 'no-store' })
-      .then(function (r) {
-        if (r.status === 429) throw new Error('quota');
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return r.json();
-      });
+  function relay(topic, onMsg, onState) {
+    return new Relay({ brokers: C.brokers, clientId: 'g' + rnd(20), topic: topic, onMessage: onMsg, onState: onState });
   }
-
-  /** Resilient subscription: SSE with manual reconnect + catch-up polling, deduplicated. */
-  function Sub(topic, onMsg, onState) {
-    this.topic = topic; this.onMsg = onMsg; this.onState = onState || function () {};
-    this.es = null; this.on = false; this.seen = {}; this.base = null; this.last = null;
-    this.skew = 0; this.lastEvt = 0; this.fails = 0; this.connected = false; this.onOpen = null;
-  }
-  Sub.prototype.start = function () {
-    var self = this;
-    this.on = true;
-    this.connect();
-    this.wd = setInterval(function () { self.watch(); }, 10000);
-  };
-  Sub.prototype.stop = function () {
-    this.on = false; clearInterval(this.wd); clearTimeout(this.rt); clearInterval(this.pt); this.pt = null;
-    if (this.es) { this.es.close(); this.es = null; }
-    this.connected = false;
-  };
-  Sub.prototype.serverNow = function () { return now() + this.skew; };
-  Sub.prototype.since = function () {
-    var t = this.last || this.base;
-    return t ? Math.floor(t) : null;
-  };
-  Sub.prototype.setConnected = function (v) {
-    if (this.connected !== v) { this.connected = v; this.onState(v); }
-  };
-  Sub.prototype.connect = function () {
-    if (!this.on) return;
-    var self = this;
-    clearTimeout(this.rt);
-    if (this.es) { this.es.close(); this.es = null; }
-    var s = this.since();
-    var es;
-    try { es = new EventSource(C.server + '/' + this.topic + '/sse' + (s ? '?since=' + s : '')); }
-    catch (e) { this.fails++; this.reconnectLater(); return; }
-    this.es = es; this.lastEvt = Date.now();
-    var onData = function (e) {
-      if (es !== self.es || !e.data) return;
-      var d; try { d = JSON.parse(e.data); } catch (x) { return; }
-      self.handle(d);
-    };
-    es.addEventListener('message', onData);
-    es.addEventListener('open', onData);       // ntfy sends a named "open" event with server time
-    es.addEventListener('keepalive', onData);
-    es.onerror = function () {
-      if (es !== self.es) return;
-      es.close(); self.es = null; self.fails++;
-      self.setConnected(false);
-      self.reconnectLater();
-    };
-  };
-  Sub.prototype.reconnectLater = function () {
-    var self = this;
-    if (!this.on) return;
-    var delay = Math.min(1000 * Math.pow(2, Math.max(0, this.fails - 1)), 15000) * (0.75 + Math.random() * 0.5);
-    clearTimeout(this.rt);
-    this.rt = setTimeout(function () { self.connect(); }, delay);
-    if (this.fails >= 2 && !this.pt) {   // SSE struggling: poll as a fallback until it recovers
-      this.pt = setInterval(function () { self.poll(); }, 5000);
-      this.poll();
-    }
-  };
-  Sub.prototype.handle = function (d) {
-    this.lastEvt = Date.now();
-    if (d.event === 'open' || d.event === 'keepalive') {
-      if (d.time) this.skew = d.time - now();
-      if (d.event === 'open') {
-        if (this.base === null) this.base = d.time;
-        this.fails = 0;
-        if (this.pt) { clearInterval(this.pt); this.pt = null; }
-        this.setConnected(true);
-        if (this.onOpen) this.onOpen();
-      }
-      return;
-    }
-    if (d.event !== 'message' || !d.id) return;
-    if (this.seen[d.id]) return;
-    this.seen[d.id] = 1;
-    if (!this.last || d.time > this.last) this.last = d.time;
-    this.onMsg(d, this);
-  };
-  Sub.prototype.poll = function () {
-    var self = this;
-    if (!this.on) return Promise.resolve();
-    var s = this.since() || Math.floor(LOAD_MS / 1000);
-    return fetch(C.server + '/' + this.topic + '/json?poll=1&since=' + s, { cache: 'no-store', credentials: 'omit' })
-      .then(function (r) { return r.ok ? r.text() : ''; })
-      .then(function (txt) {
-        txt.split('\n').forEach(function (line) {
-          if (!line.trim()) return;
-          try { self.handle(JSON.parse(line)); } catch (e) {}
-        });
-      }).catch(function () {});
-  };
-  Sub.prototype.watch = function () {
-    if (!this.on) return;
-    var dead = !this.es || this.es.readyState === 2 || Date.now() - this.lastEvt > 75000;
-    if (dead && visible()) { this.setConnected(false); this.connect(); }
-  };
-  /** Called when the page comes back (unlock, tab switch, network back): catch up, then fresh SSE. */
-  Sub.prototype.resume = function () {
-    if (!this.on) return;
-    this.poll();
-    if (!this.es || Date.now() - this.lastEvt > 5000) this.connect();
-  };
 
   /* ------------------------------------------------------------------ keep screen awake */
   var Awake = {
@@ -214,90 +98,55 @@
   }
 
   /* ================================================================== SPECTATOR */
-  var spectatorSub = null;
-  var sid = sget('sid') || (function () { var v = rnd(6); sset('sid', v); return v; })();
-  var lastHello = 0, redirecting = false;
+  var spec = null;
+  var sid = rnd(8);          // one id per page load
+  var seq = 0, lastHello = 0, redirecting = false;
 
-  function connectedAt() { return spectatorSub && spectatorSub.base !== null ? spectatorSub.base : Math.floor(LOAD_MS / 1000); }
-  function report(t, extra, keepalive) {
-    var m = { t: t, id: sid, p: platform(), c: connectedAt(), wl: Awake.active() ? 1 : 0, v: visible() ? 1 : 0 };
+  // Ages rather than times: phone clocks may be wrong, the admin converts with its own clock.
+  function report(t, extra) {
+    if (!spec) return Promise.resolve();
+    var m = { t: t, id: sid, n: rnd(12), s: ++seq, p: platform(), age: Math.round((Date.now() - LOAD_MS) / 1000), wl: Awake.active() ? 1 : 0, v: visible() ? 1 : 0 };
     if (extra) for (var k in extra) m[k] = extra[k];
-    return publish(C.reply, m, { cache: false, keepalive: !!keepalive }).catch(function () {});
+    return spec.send(C.reply, m, 60).catch(function () {});
   }
   function hello() {
-    if (Date.now() - lastHello < 20000) return;
+    if (Date.now() - lastHello < 5000) return;
     lastHello = Date.now();
     report('hello');
   }
 
-  // nonce -> relay message id of its first appearance: a command re-published later gets a new
-  // relay id with the same nonce, so it is recognised as a copy and ignored.
-  var goNonces = {}, noncesReady = Promise.resolve();
-  function noteNonce(d, m) {
-    if (!m || m.t !== 'go' || typeof m.n !== 'string') return true;
-    if (goNonces[m.n] && goNonces[m.n] !== d.id) return false;
-    goNonces[m.n] = d.id;
-    return true;
-  }
-  function loadRecentNonces() {
-    noncesReady = fetch(C.server + '/' + C.topic + '/json?poll=1&since=3m', { cache: 'no-store', credentials: 'omit' })
-      .then(function (r) { return r.ok ? r.text() : ''; })
-      .then(function (txt) {
-        txt.split('\n').forEach(function (line) {
-          try { var d = JSON.parse(line); if (d.event === 'message') noteNonce(d, JSON.parse(d.message)); } catch (e) {}
-        });
-      }).catch(function () {});
-    return noncesReady;
-  }
-
-  function onSpectatorMsg(d, sub) {
-    var m; try { m = JSON.parse(d.message); } catch (e) { return; }
-    if (!m || (m.t !== 'go' && m.t !== 'ping') || typeof m.ts !== 'number' || typeof m.n !== 'string') return;
-    noncesReady.then(function () {
-      if (redirecting) return;
-      if (!noteNonce(d, m)) return;                                     // copy of an earlier command
-      var srvNow = sub.serverNow();
-      if (Math.abs(m.ts - d.time) > MAX_TS_SKEW) return;               // old command re-sent
-      if (m.t === 'ping') {
-        if (srvNow - d.time > PING_MAX_AGE) return;
-        report('pong', { n: m.n });
-        return;
-      }
-      if (m.to && m.to !== sid) return;                                 // addressed to another phone
-      // Only commands sent after this page started listening, and not too old.
-      var start = sub.base !== null ? sub.base : LOAD_MS / 1000;
-      if (d.time < start - 1) return;
-      if (srvNow - d.time > GO_MAX_AGE) return;
-      var used = sget('used') || '';
-      if (used.indexOf('|' + m.n + '|') >= 0) return;
-      sset('used', (used.length > 2000 ? '' : used || '|') + m.n + '|');
-      var q = String(m.q || '').trim().slice(0, 200);
-      if (!q) return;
-      redirecting = true;
-      report('ack', { n: m.n, q: q }, true);                            // keepalive: survives the navigation
-      location.replace(IMG_URL + encodeURIComponent(q));
-    });
+  function onCommand(m) {
+    if (redirecting) return;
+    if (m.t === 'ping') { report('pong'); return; }
+    if (m.t !== 'go' || (m.to && m.to !== sid)) return;                 // not for this phone
+    var q = String(m.q || '').trim().slice(0, 200);
+    if (!q) return;
+    redirecting = true;
+    var gone = false;
+    function go() { if (!gone) { gone = true; location.replace(IMG_URL + encodeURIComponent(q)); } }
+    report('ack', { r: m.n, q: q }).then(go);                           // leave once the ack is out…
+    setTimeout(go, 500);                                                // …but never wait for long
   }
 
   function startSpectator() {
     document.documentElement.className = '';
     document.title = 'Google';
     localize();
-    if (spectatorSub) return;
-    loadRecentNonces();
-    spectatorSub = new Sub(C.topic, onSpectatorMsg);
-    spectatorSub.onOpen = hello;
-    spectatorSub.start();
+    if (spec) return;
+    spec = relay(C.topic, onCommand, function (any, up) { if (up) hello(); });
+    spec.start();
     Awake.request();
   }
   function stopSpectator() {
-    if (!spectatorSub) return;
-    report('bye', null, true);
-    spectatorSub.stop(); spectatorSub = null;
+    if (!spec) return;
+    var s = spec;
+    report('bye'); spec = null;
+    sid = rnd(8); seq = 0; lastHello = 0; LOAD_MS = Date.now();          // coming back = a new phone
+    setTimeout(function () { s.stop(); }, 1000);
   }
 
   /* ================================================================== ADMIN */
-  var adm = null;   // { sub, devices: {id: dev}, rows: {id: li}, sends: {nonce: send} }
+  var adm = null;   // { sub, devices: {id: dev}, left: {id: 1}, rows: {id: li}, sends: {nonce: send} }
 
   function onLongPress() { if (document.documentElement.className !== 'is-admin') enterAdmin(); }
 
@@ -307,9 +156,8 @@
     document.documentElement.className = 'is-admin';
     document.title = 'Régie';
     if (adm) return;
-    adm = { devices: {}, rows: {}, sends: {} };
-    adm.sub = new Sub(C.reply, onReply, relayState);
-    adm.sub.onOpen = function () { relayState(true); if (!adm.pinged) { adm.pinged = true; ping(); } };
+    adm = { devices: {}, left: {}, rows: {}, sends: {} };
+    adm.sub = relay(C.reply, onReply, function (any, up) { relayState(any); if (up) ping(); });
     adm.sub.start();
     adm.pingTimer = setInterval(function () { if (visible()) ping(); }, PING_EVERY_MS);
     adm.renderTimer = setInterval(renderDevices, 2000);
@@ -327,35 +175,30 @@
     el.className = 'pill ' + (up ? 'ok' : 'warn');
     el.textContent = up ? 'relais connecté' : 'reconnexion…';
   }
-  function srvNow() { return adm && adm.sub ? adm.sub.serverNow() : now(); }
-  function command(t, q, to) { return { t: t, q: q || '', to: to || '', ts: Math.round(srvNow()), n: rnd(12) }; }
-  function quotaMsg(e) { return e && e.message === 'quota' ? 'Quota du relais atteint pour ce réseau (250 messages/jour). Passez en 4G ↔ Wi-Fi.' : 'Échec de l’envoi (réseau ?). Réessayez.'; }
+  function command(t, q, to) { return { t: t, q: q || '', to: to || '', n: rnd(12) }; }
+  var SEND_ERR = 'Échec de l’envoi (réseau ?). Réessayez.';
 
-  function ping() {
-    if (!adm) return;
-    publish(C.topic, command('ping'), { cache: false })
-      .catch(function (e) { if (e.message === 'quota') $('a-result').innerHTML = '<span class="bad">' + quotaMsg(e) + '</span>'; });
-  }
+  function ping() { if (adm) adm.sub.send(C.topic, command('ping'), 30).catch(function () {}); }
 
-  function onReply(d) {
-    if (!adm) return;
-    var m; try { m = JSON.parse(d.message); } catch (e) { return; }
-    if (!m || typeof m.id !== 'string') return;
-    var id = m.id.slice(0, 16), dev = adm.devices[id];
-    var c = typeof m.c === 'number' ? m.c : d.time;
+  function onReply(m) {
+    if (!adm || typeof m.id !== 'string') return;
+    var id = m.id.slice(0, 16), dev = adm.devices[id], t = now(), sq = +m.s || 0;
+    if (adm.left[id]) return;                                 // late copy from a closed page
+    if (dev && sq < dev.s) return;                            // out of order
     if (m.t === 'bye') {
+      adm.left[id] = 1;
       if (dev && !dev.done) { delete adm.devices[id]; dropRow(id); }
       renderDevices(); return;
     }
-    if (!dev || (dev.done && m.t !== 'ack' && c > dev.c)) {   // new phone, or same tab reopened after a reveal
-      dev = adm.devices[id] = { c: c, first: Date.now(), done: null, pending: null };
-    }
+    if (dev && dev.done) return;
+    var c = t - Math.max(0, +m.age || 0);
+    if (!dev) dev = adm.devices[id] = { c: c, first: Date.now(), done: null, pending: null };
+    dev.s = sq;
     dev.p = String(m.p || '').slice(0, 30);
-    dev.last = d.time; dev.wl = !!m.wl; dev.v = m.v !== 0;
-    if (c < dev.c || !dev.c) dev.c = c;
-    if (m.t === 'ack' && typeof m.n === 'string') {
-      var s = adm.sends[m.n];
-      dev.done = { q: s ? s.q : String(m.q || ''), at: d.time };
+    dev.last = t; dev.wl = !!m.wl; dev.v = m.v !== 0;
+    if (m.t === 'ack' && typeof m.r === 'string') {
+      var s = adm.sends[m.r];
+      dev.done = { q: s ? s.q : String(m.q || ''), at: t };
       dev.pending = null;
       if (s) { s.acks[id] = 1; if (s === adm.lastAll) renderAllStatus(); }
     }
@@ -363,7 +206,7 @@
   }
 
   function shownDevices() {
-    var out = [], t = srvNow();
+    var out = [], t = now();
     for (var id in adm.devices) {
       var x = adm.devices[id];
       if (x.done ? t - x.done.at <= KEEP_DONE : t - x.last <= ONLINE_WINDOW) out.push({ id: id, d: x });
@@ -400,7 +243,7 @@
 
   function renderDevices() {
     if (!adm) return;
-    var list = shownDevices(), t = srvNow(), ol = $('a-list'), live = 0;
+    var list = shownDevices(), t = now(), ol = $('a-list'), live = 0;
     list.forEach(function (e, i) {
       var d = e.d, li = rowFor(e.id);
       if (ol.children[i] !== li) ol.insertBefore(li, ol.children[i] || null);
@@ -439,12 +282,12 @@
     var m = command('go', q, id);
     dev.pending = { q: q, n: m.n, sentAt: Date.now() };
     renderDevices();
-    publish(C.topic, m).then(function (res) {
-      adm.sends[m.n] = { q: q, to: id, time: res.time || now(), acks: {} };
-      addHistory(res.time || now(), q + ' → ' + ($('a-list').contains(adm.rows[id]) ? adm.rows[id].querySelector('.d-n').textContent : 'téléphone'));
+    adm.sends[m.n] = { q: q, to: id, time: now(), acks: {} };
+    adm.sub.send(C.topic, m, GO_MAX_AGE).then(function () {
+      addHistory(now(), q + ' → ' + ($('a-list').contains(adm.rows[id]) ? adm.rows[id].querySelector('.d-n').textContent : 'téléphone'));
       setTimeout(renderDevices, ACK_WAIT_MS + 100);
-    }).catch(function (e) {
-      if (dev.pending && dev.pending.n === m.n) { dev.pending.err = quotaMsg(e); dev.pending.sentAt = 0; }
+    }).catch(function () {
+      if (dev.pending && dev.pending.n === m.n) { dev.pending.err = SEND_ERR; dev.pending.sentAt = 0; }
       renderDevices();
     });
   }
@@ -468,15 +311,15 @@
     var btn = $('a-go'); btn.disabled = true;
     $('a-result').innerHTML = '<span class="warn">Envoi…</span>';
     var m = command('go', q, '');
-    publish(C.topic, m).then(function (res) {
-      var s = adm.sends[m.n] = { q: q, to: '', time: res.time || now(), sentAt: Date.now(), acks: {} };
+    var s = adm.sends[m.n] = { q: q, to: '', time: now(), sentAt: Date.now(), acks: {} };
+    adm.sub.send(C.topic, m, GO_MAX_AGE).then(function () {
       adm.lastAll = s;
       for (var id in adm.devices) if (!adm.devices[id].done) adm.devices[id].pending = { q: q, n: m.n, sentAt: Date.now() };
       addHistory(s.time, q + ' → tous');
       renderAllStatus(); renderDevices();
       setTimeout(function () { renderAllStatus(); renderDevices(); }, ACK_WAIT_MS + 100);
-    }).catch(function (err) {
-      $('a-result').innerHTML = '<span class="bad">✗ ' + quotaMsg(err) + '</span>';
+    }).catch(function () {
+      $('a-result').innerHTML = '<span class="bad">✗ ' + SEND_ERR + '</span>';
     }).then(function () { setTimeout(function () { btn.disabled = false; }, 800); });
   });
   $('a-refresh').addEventListener('click', function () { if (adm) { adm.sub.resume(); ping(); } });
@@ -484,17 +327,17 @@
 
   /* ================================================================== lifecycle */
   function resumeAll() {
-    if (spectatorSub) { spectatorSub.resume(); if (spectatorSub.connected) hello(); }
-    if (adm) { adm.sub.resume(); renderDevices(); }
+    if (spec) { spec.resume(); if (spec.count()) hello(); }
+    if (adm) { adm.sub.resume(); if (adm.sub.count()) ping(); renderDevices(); }
   }
   document.addEventListener('visibilitychange', function () {
     if (visible()) { resumeAll(); }
-    else if (spectatorSub && !redirecting) { report('st', null, true); }
+    else if (spec && !redirecting) { report('st'); }
   });
-  window.addEventListener('pageshow', function (e) { if (e.persisted) resumeAll(); });
+  window.addEventListener('pageshow', function (e) { if (!e.persisted) return; if (redirecting) location.reload(); else resumeAll(); });
   window.addEventListener('online', resumeAll);
   window.addEventListener('focus', resumeAll);
-  window.addEventListener('pagehide', function (e) { if (spectatorSub && !redirecting && !e.persisted) report('bye', null, true); });
+  window.addEventListener('pagehide', function (e) { if (spec && !redirecting && !e.persisted) report('bye'); });
   ['pointerdown', 'touchend', 'click', 'keydown'].forEach(function (ev) {
     document.addEventListener(ev, function () { if (Awake.wanted) Awake.gesture(); }, { capture: true, passive: true });
   });
